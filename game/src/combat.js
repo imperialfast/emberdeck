@@ -1,134 +1,144 @@
-// Combat: player turns, card effects, enemy intents and the damage math.
-// Blocks absorb before hp; strength adds to damage both ways; thorns
-// reflect off the player onto the attacker.
+// Combat: the player's turn, card effects, enemy intents and the damage
+// math. Block absorbs before hp; strength adds to the attacker's damage;
+// thorns bite back at whoever strikes the player.
 
 import { CARDS, ENEMIES, ENERGY_PER_TURN, DRAW_PER_TURN, COMBAT_ENEMIES } from './config.js';
 import { makeRewardChoices } from './state.js';
 
+// A fight begins: pick the opponents for this room, roll their starting
+// intent, and hand the player the first turn.
 export function startCombat(st, kind) {
-  const specs = kind === 'boss' ? ['kiln'] : kind === 'elite' ? ['golem'] : pickEnemies(st);
-  st.combat = {
-    kind,
-    enemies: specs.map((s) => makeEnemy(st, s)),
-    over: false,
-  };
-  st.player.block = 0;
-  st.player.strength = 0;
-  st.player.thorns = 0;
-  st.screen = 'combat';
+  const specs = kind === 'boss' ? ['kiln'] : kind === 'elite' ? ['golem'] : rollOpponents(st);
+  st.combat = { kind, enemies: specs.map((s) => makeEnemy(st, s)), over: false };
+  const pl = st.player;
+  pl.block = 0; pl.strength = 0; pl.thorns = 0;
+  st.screen = 'combat'; // literal: state.js imports this module, so no SCREEN here
   st.stats.combats += 1;
   startPlayerTurn(st);
 }
 
-function pickEnemies(st) {
-  const singles = COMBAT_ENEMIES.filter((e) => e !== 'twin');
-  if (st.roomIdx < 4) return [st.rng.pick(singles)];
-  if (st.rng.next() < 0.35) return ['twin', 'twin'];
-  return [st.rng.pick(singles), st.rng.pick(singles)];
+function rollOpponents(st) {
+  const singles = COMBAT_ENEMIES.filter((id) => id !== 'twin');
+  const pickOne = () => st.rng.pick(singles);
+  if (st.roomIdx < 4) return [pickOne()];
+  return st.rng.next() < 0.35 ? ['twin', 'twin'] : [pickOne(), pickOne()];
 }
 
 function makeEnemy(st, id) {
   const d = ENEMIES[id];
   return {
-    id, name: d.name, hp: d.hp, maxHp: d.hp, color: d.color,
-    pattern: d.pattern, intentIdx: st.rng.int(d.pattern.length),
-    block: 0, strength: 0, elite: !!d.elite, boss: !!d.boss,
+    id: d.id, name: d.name, color: d.color,
+    hp: d.hp, maxHp: d.hp,
+    pattern: d.pattern,
+    intentIdx: st.rng.int(d.pattern.length),
+    block: 0, strength: 0,
+    elite: !!d.elite, boss: !!d.boss
   };
 }
 
+// Recycle whatever is still in hand, shuffle the deck and draw the turn.
 export function startPlayerTurn(st) {
-  const p = st.player;
-  p.block = 0;
-  p.energy = ENERGY_PER_TURN;
-  // a mid-turn victory can leave cards in hand; recycle them first so
-  // no card is ever lost to the void
-  p.hand.forEach((card) => p.discard.push(card));
-  p.hand = [];
-  p.discard.forEach((card) => p.deck.push(card));
-  p.discard = [];
-  if (p.deck.length === 0) { p.deck = p.hand.slice(); p.hand = []; }
-  st.rng.shuffle(p.deck);
-  p.hand = p.deck.splice(0, DRAW_PER_TURN);
+  const pl = st.player;
+  pl.block = 0;
+  pl.energy = ENERGY_PER_TURN;
+  if (pl.hand.length) { pl.discard.push.apply(pl.discard, pl.hand); pl.hand = []; }
+  if (pl.discard.length) { pl.deck.push.apply(pl.deck, pl.discard); pl.discard = []; }
+  if (!pl.deck.length) { pl.deck = pl.hand.slice(); pl.hand = []; }
+  st.rng.shuffle(pl.deck);
+  pl.hand = pl.deck.splice(0, DRAW_PER_TURN);
   st.stats.turnsPlayed += 1;
 }
 
 export function canPlay(st, handIdx) {
-  const c = st.player.hand[handIdx];
-  return !!c && st.player.energy >= CARDS[c].cost && !st.combat.over;
+  const pl = st.player;
+  const cardId = pl.hand[handIdx];
+  return !!cardId && pl.energy >= CARDS[cardId].cost && !st.combat.over;
 }
 
-// targetIdx: which enemy (for aoe it is ignored)
+// Play handIdx at targetIdx (ignored for aoe). Returns false when the card
+// cannot be played; CARDS is shared module state, so the effect is copied.
 export function playCard(st, handIdx, targetIdx) {
   if (!canPlay(st, handIdx)) return false;
-  const p = st.player;
-  const id = p.hand[handIdx];
-  const card = CARDS[id];
-  // copy the effect: draw is decremented below and CARDS is shared
-  // module state, so mutating it would leak into later plays and runs
-  const eff = { ...card.effect };
-  p.energy -= card.cost;
-  p.hand.splice(handIdx, 1);
-  p.discard.push(id);
+  const pl = st.player;
+  const cardId = pl.hand[handIdx];
+  const def = CARDS[cardId];
+  const eff = { ...def.effect };
+  pl.energy -= def.cost;
+  pl.hand.splice(handIdx, 1);
+  pl.discard.push(cardId);
   st.stats.cardsPlayed += 1;
-  const targets = eff.aoe ? st.combat.enemies.filter((e) => e.hp > 0) : [st.combat.enemies[Math.max(0, Math.min(targetIdx || 0, st.combat.enemies.length - 1))]].filter((e) => e.hp > 0);
+
+  const alive = st.combat.enemies.filter((e) => e.hp > 0);
+  let targets = alive;
+  if (!eff.aoe) {
+    let i = targetIdx || 0;
+    if (i < 0) i = 0;
+    if (i > st.combat.enemies.length - 1) i = st.combat.enemies.length - 1;
+    const chosen = st.combat.enemies[i];
+    targets = chosen && chosen.hp > 0 ? [chosen] : [];
+  }
   if (eff.dmg) {
     const hits = eff.hits || 1;
     for (let h = 0; h < hits; h += 1) {
-      targets.forEach((e) => { if (e.hp > 0) dealDamage(st, e, eff.dmg + p.strength); });
+      targets.forEach((e) => { if (e.hp > 0) hitEnemy(st, e, eff.dmg + pl.strength); });
     }
   }
-  if (eff.block) p.block += eff.block;
-  if (eff.heal) p.hp = Math.min(p.maxHp, p.hp + eff.heal);
-  if (eff.energy) p.energy += eff.energy;
-  if (eff.draw) { while (eff.draw > 0 && p.deck.length > 0 && p.hand.length < 9) { p.hand.push(p.deck.shift()); eff.draw -= 1; } }
+  if (eff.block) pl.block += eff.block;
+  if (eff.heal) pl.hp = Math.min(pl.maxHp, pl.hp + eff.heal);
+  if (eff.energy) pl.energy += eff.energy;
+  if (eff.draw) { while (eff.draw > 0 && pl.deck.length > 0 && pl.hand.length < 9) { pl.hand.push(pl.deck.shift()); eff.draw -= 1; } }
   if (eff.weaken) targets.forEach((e) => { if (e.hp > 0) e.strength = Math.max(0, e.strength - eff.weaken); });
-  if (eff.powerStr) p.strength += eff.powerStr;
-  if (eff.thorns) p.thorns += eff.thorns;
-  checkCombatEnd(st);
+  if (eff.powerStr) pl.strength += eff.powerStr;
+  if (eff.thorns) pl.thorns += eff.thorns;
+  settleCombat(st);
   return true;
 }
 
-function dealDamage(st, e, amount) {
+function hitEnemy(st, foe, amount) {
   if (amount <= 0) return;
-  const absorbed = Math.min(e.block, amount);
-  e.block -= absorbed;
+  const absorbed = Math.min(foe.block, amount);
+  foe.block -= absorbed;
   const hpHit = amount - absorbed;
-  e.hp = Math.max(0, e.hp - hpHit);
+  foe.hp = Math.max(0, foe.hp - hpHit);
   st.stats.damageDealt += hpHit + absorbed;
-  st.floaters.push({ text: String(amount), x: e._fx, y: e._fy, age: 0, color: hpHit > 0 ? '#ffd166' : '#5cb8e8' });
+  const color = hpHit > 0 ? '#ffd166' : '#5cb8e8';
+  st.floaters.push({ text: String(amount), x: foe._fx, y: foe._fy, age: 0, color });
 }
 
+// The player ends the turn: the hand is dumped, every live enemy works
+// through one intent step, and — if the player survived — a fresh turn.
 export function endTurn(st) {
-  if (st.combat.over) return;
-  const p = st.player;
-  p.hand.forEach((c) => p.discard.push(c));
-  p.hand = [];
-  st.combat.enemies.forEach((e) => {
-    if (e.hp <= 0) return;
-    e.block = 0;
-    const intent = e.pattern[e.intentIdx % e.pattern.length];
+  if (st.combat && st.combat.over) return;
+  const pl = st.player;
+  pl.hand.forEach((c) => pl.discard.push(c));
+  pl.hand = [];
+  st.combat.enemies.forEach((foe) => {
+    if (foe.hp <= 0) return;
+    foe.block = 0;
+    const intent = foe.pattern[foe.intentIdx % foe.pattern.length];
     if (intent.k === 'a') {
-      const dmg = Math.max(1, intent.n + e.strength);
-      const absorbed = Math.min(p.block, dmg);
-      p.block -= absorbed;
+      const dmg = Math.max(1, intent.n + foe.strength);
+      const absorbed = Math.min(pl.block, dmg);
+      pl.block -= absorbed;
       const hpHit = dmg - absorbed;
-      p.hp = Math.max(0, p.hp - hpHit);
-      st.floaters.push({ text: String(dmg), x: 240, y: 470, age: 0, color: hpHit > 0 ? '#e0483e' : '#5cb8e8' });
-      if (p.thorns > 0 && p.hp > 0) dealDamage(st, e, p.thorns);
+      pl.hp = Math.max(0, pl.hp - hpHit);
+      const color = hpHit > 0 ? '#e0483e' : '#5cb8e8';
+      st.floaters.push({ text: String(dmg), x: 240, y: 470, age: 0, color });
+      if (pl.thorns > 0 && pl.hp > 0) hitEnemy(st, foe, pl.thorns);
     } else if (intent.k === 'b') {
-      e.block += intent.n;
-    } else if (intent.k === 'f') {
-      e.strength += intent.n;
+      foe.block += intent.n;
+    } else {
+      foe.strength += intent.n;
     }
-    e.intentIdx = (e.intentIdx + 1) % e.pattern.length;
+    foe.intentIdx = (foe.intentIdx + 1) % foe.pattern.length;
   });
-  if (p.hp <= 0) { st.combat.over = true; st.screen = 'defeat'; return; }
-  checkCombatEnd(st);
+  if (pl.hp <= 0) { st.combat.over = true; st.screen = 'defeat'; return; }
+  settleCombat(st);
   if (!st.combat.over) startPlayerTurn(st);
 }
 
-function checkCombatEnd(st) {
-  if (st.combat.over) return;
+function settleCombat(st) {
+  if (st.combat && st.combat.over) return;
   if (st.combat.enemies.every((e) => e.hp <= 0)) {
     st.combat.over = true;
     if (st.combat.kind === 'boss') { st.screen = 'victory'; return; }
@@ -137,4 +147,6 @@ function checkCombatEnd(st) {
   }
 }
 
-export function intentOf(e) { return e.pattern[e.intentIdx % e.pattern.length]; }
+export function intentOf(foe) {
+  return foe.pattern[foe.intentIdx % foe.pattern.length];
+}
