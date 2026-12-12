@@ -8,6 +8,7 @@ import { newRun } from "./state.js";  // v3·5
 import { render } from "./render.js";  // v3·6
 import { makeInput } from "./input.js";  // v3·7
 import { stageShot } from "./shots.js";  // v3·8
+import { stepFx } from "./fx.js";  // v3·8
 
 const params =  new URLSearchParams(globalThis.location.search);  // v3·10
 const shotScene =  params.get("shot") || null;  // v3·11
@@ -33,6 +34,7 @@ if (shotScene) {  // v3·19
     const dt =  t - last;  // v3·31
     s.floaters.forEach((f) => { f.age += dt; });  // v3·32
     s.floaters =  s.floaters.filter((f) => f.age < 700);  // v3·33
+    stepFx(s, dt);  // fx layer: pools advance, hit/heal diff fires
     if (s._flash) { s._flash.t -= dt; if (s._flash.t <= 0) s._flash =  null; }  // v3·34
     last =  t;  // v3·35
     render(ctx, s, t);  // v3·36

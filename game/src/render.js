@@ -5,6 +5,7 @@
 import { FIELD, PALETTE as P, FONT, MONO, CARDS } from './config.js';
 import { SCREEN } from './state.js';
 import { intentOf } from './combat.js';
+import { drawFx, drawForecastBar, drawTargeting } from './fx.js';
 
 export function render(ctx, st, t) {
   drawBackdrop(ctx, t);
@@ -344,6 +345,10 @@ function drawCombat(ctx, st, t) {
     ctx.fillText(f.text, f.x, f.y - f.age / 18);
     ctx.globalAlpha = 1;
   });
+  // fx layer: intent forecast, targeting overlay, particles + damage numbers
+  drawForecastBar(ctx, st, t);
+  drawTargeting(ctx, st, t);
+  drawFx(ctx);
 }
 
 function drawEnemy(ctx, e, x, y, t, targeting) {
